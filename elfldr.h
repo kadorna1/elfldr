@@ -31,6 +31,15 @@ pid_t elfldr_find_pid(const char* name);
 pid_t elfldr_spawn(int stdio, char* const argv[], const uint8_t *elf,
 		   size_t elf_size);
 
+pid_t elfldr_spawn_cwd(const char* cwd, int stdio,
+                           char* const argv[], const uint8_t* elf,
+                           size_t elf_size);
+
+/**
+ * Enable the kernel debug flags required by ptrace-based process launching.
+ **/
+int elfldr_enable_debug_mode(void);
+
 
 /**
  * Execute an ELF file in a given process.

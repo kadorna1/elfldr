@@ -81,7 +81,7 @@ static void
 elfldr_trace(const char* stage, pid_t pid, long result, int error) {
   char record[176];
   int length = snprintf(record, sizeof(record),
-                        "%s pid=%ld rc=%ld errno=%d\\n",
+                        "%s pid=%ld rc=%ld errno=%d\n",
                         stage, (long)pid, result, error);
   if(length <= 0 || (size_t)length >= sizeof(record)) {
     return;
@@ -850,6 +850,7 @@ elfldr_spawn_cwd(const char* cwd, int stdio, char* const argv[],
   elfldr_trace(heap_result ? "ELFLDR_HEAP_SETUP_FAILED"
                            : "ELFLDR_HEAP_SETUP_OK",
                pid, heap_result, errno);
+  (void)heap_result;
 
   // Continue until just before eboot invokes main().
   if(pt_breakat(pid, eboot_entry + main_offset)) {

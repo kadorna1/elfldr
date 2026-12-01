@@ -23,7 +23,9 @@ else
     $(error PS5_PAYLOAD_SDK is undefined)
 endif
 
-CFLAGS := -Wall -Werror -O1
+# Prefer the SDK's complete public headers over older sysroot copies.
+CPPFLAGS += -I$(PS5_PAYLOAD_SDK)/include
+CFLAGS := -Wall -Werror -O1 -DETAHEN_STARTUP_TRACE
 LDADD  := -lSceSsl -lSceHttp
 
 all: elfldr-ps5.elf

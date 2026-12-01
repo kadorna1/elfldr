@@ -15,6 +15,7 @@ along with this program; see the file COPYING. If not, see
 <http://www.gnu.org/licenses/>.  */
 
 #include <elf.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <signal.h>
@@ -74,6 +75,85 @@ typedef struct elfldr_ctx {
 static const char* SceSpZeroConf = "/system/vsh/app/NPXS40112/eboot.bin";
 
 
+#ifdef ETAHEN_STARTUP_TRACE
+#define ELFLDR_TRACE_PATH "/data/etaHEN/startup.trace"
+static void
+elfldr_trace(const char* stage, pid_t pid, long result, int error) {
+  char record[176];
+  int length = snprintf(record, sizeof(record),
+                        "%s pid=%ld rc=%ld errno=%d\\n",
+                        stage, (long)pid, result, error);
+  if(length <= 0 || (size_t)length >= sizeof(record)) {
+    return;
+  }
+
+  int fd = open(ELFLDR_TRACE_PATH, O_WRONLY | O_CREAT | O_APPEND, 0666);
+  if(fd < 0) {
+    return;
+  }
+  (void)write(fd, record, (size_t)length);
+  close(fd);
+}
+#else
+#define elfldr_trace(stage, pid, result, error) ((void)0)
+#endif
+
+
+/**
+ * Enable the kernel flags required for ptrace operations.
+ **/
+int
+elfldr_enable_debug_mode(void) {
+  uint8_t qa_flags[16];
+  uint32_t sec_flags;
+  uint8_t utok_flags;
+  uint8_t target_id;
+
+  if(kernel_get_targetid(&target_id)) {
+    elfldr_trace("ELFLDR_DEBUG_GET_TARGETID_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if(kernel_get_secflags(&sec_flags)) {
+    elfldr_trace("ELFLDR_DEBUG_GET_SECFLAGS_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if(kernel_get_utokflags(&utok_flags)) {
+    elfldr_trace("ELFLDR_DEBUG_GET_UTOKFLAGS_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if(kernel_get_qaflags(qa_flags)) {
+    elfldr_trace("ELFLDR_DEBUG_GET_QAFLAGS_FAILED", -1, -1, errno);
+    return -1;
+  }
+
+  if(target_id != 0x82 && kernel_set_targetid(0x82)) {
+    elfldr_trace("ELFLDR_DEBUG_SET_TARGETID_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if((utok_flags & 0x01) != 0x01 &&
+     kernel_set_utokflags(utok_flags | 0x01)) {
+    elfldr_trace("ELFLDR_DEBUG_SET_UTOKFLAGS_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if((sec_flags & 0x14) != 0x14 &&
+     kernel_set_secflags(sec_flags | 0x14)) {
+    elfldr_trace("ELFLDR_DEBUG_SET_SECFLAGS_FAILED", -1, -1, errno);
+    return -1;
+  }
+  if((qa_flags[1] & 0x03) != 0x03 || (qa_flags[2] & 0x01) != 0x01) {
+    qa_flags[1] |= 0x03;
+    qa_flags[2] |= 0x01;
+    if(kernel_set_qaflags(qa_flags)) {
+      elfldr_trace("ELFLDR_DEBUG_SET_QAFLAGS_FAILED", -1, -1, errno);
+      return -1;
+    }
+  }
+
+  elfldr_trace("ELFLDR_DEBUG_MODE_READY", -1, 0, 0);
+  return 0;
+}
+
+
 /**
 * Parse a R_X86_64_RELATIVE relocatable.
 **/
@@ -111,23 +191,43 @@ data_load(elfldr_ctx_t *ctx, const Elf64_Phdr *phdr) {
 
 int
 elfldr_sanity_check(const uint8_t *elf, size_t elf_size) {
-  const Elf64_Ehdr *ehdr = (const Elf64_Ehdr*)elf;
+  const Elf64_Ehdr *ehdr;
   const Elf64_Phdr *phdr;
 
-  if(elf_size < sizeof(Elf64_Ehdr) ||
-     elf_size < sizeof(Elf64_Phdr) + ehdr->e_phoff ||
-     elf_size < sizeof(Elf64_Shdr) + ehdr->e_shoff) {
+  if(!elf || elf_size < sizeof(Elf64_Ehdr)) {
     return -1;
   }
 
+  ehdr = (const Elf64_Ehdr*)elf;
   if(ehdr->e_ident[0] != 0x7f || ehdr->e_ident[1] != 'E' ||
-     ehdr->e_ident[2] != 'L'  || ehdr->e_ident[3] != 'F') {
+     ehdr->e_ident[2] != 'L'  || ehdr->e_ident[3] != 'F' ||
+     ehdr->e_ident[4] != ELFCLASS64 || ehdr->e_ident[5] != ELFDATA2LSB ||
+     ehdr->e_machine != EM_X86_64 ||
+     (ehdr->e_type != ET_DYN && ehdr->e_type != ET_EXEC)) {
+    return -1;
+  }
+
+  if(ehdr->e_ehsize < sizeof(Elf64_Ehdr) ||
+     ehdr->e_phentsize != sizeof(Elf64_Phdr) ||
+     ehdr->e_shentsize != sizeof(Elf64_Shdr)) {
+    return -1;
+  }
+
+  if(ehdr->e_phoff > elf_size ||
+     ehdr->e_phnum > (elf_size - ehdr->e_phoff) / sizeof(Elf64_Phdr)) {
+    return -1;
+  }
+
+  if(ehdr->e_shnum &&
+     (ehdr->e_shoff > elf_size ||
+      ehdr->e_shnum > (elf_size - ehdr->e_shoff) / sizeof(Elf64_Shdr))) {
     return -1;
   }
 
   phdr = (const Elf64_Phdr*)(elf + ehdr->e_phoff);
   for(int i=0; i<ehdr->e_phnum; i++) {
-    if(phdr[i].p_offset + phdr[i].p_filesz > elf_size) {
+    if(phdr[i].p_offset > elf_size ||
+       phdr[i].p_filesz > elf_size - phdr[i].p_offset) {
       return -1;
     }
   }
@@ -557,6 +657,40 @@ elfldr_set_heap_size(pid_t pid, ssize_t size) {
   }
 
   return pt_setlong(pid, sceLibcParam+32, Need_sceLibc);
+}
+
+/**
+ * Set the working directory of a stopped child before its payload starts.
+ **/
+static int
+elfldr_set_cwd(pid_t pid, const char* cwd) {
+  intptr_t buf;
+  long result;
+
+  if(!cwd || !cwd[0]) {
+    return 0;
+  }
+
+  if((buf=pt_mmap(pid, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
+                  MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)) == -1) {
+    LOG_PT_PERROR(pid, "pt_mmap(cwd)");
+    return -1;
+  }
+
+  if(pt_copyin(pid, cwd, buf, strlen(cwd)+1)) {
+    LOG_PT_PERROR(pid, "pt_copyin(cwd)");
+    pt_munmap(pid, buf, PAGE_SIZE);
+    return -1;
+  }
+
+  result = pt_syscall(pid, SYS_chdir, buf);
+  pt_munmap(pid, buf, PAGE_SIZE);
+  if(result < 0) {
+    LOG_PT_PERROR(pid, "chdir");
+    return -1;
+  }
+
+  return 0;
 }
 
 

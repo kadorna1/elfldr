@@ -725,6 +725,8 @@ elfldr_set_cwd(pid_t pid, const char* cwd) {
   int child_errno;
   int cleanup_result;
 
+  elfldr_trace("ELFLDR_CWD_ENTRY", pid,
+               cwd ? (long)strlen(cwd) : -1, 0);
   if(!cwd || !cwd[0]) {
     elfldr_trace("ELFLDR_CWD_SKIPPED", pid, 0, 0);
     return 0;
@@ -818,6 +820,8 @@ elfldr_spawn_cwd(const char* cwd, int stdio, char* const argv[],
   pid_t pid;
   int kq;
 
+  elfldr_trace("ELFLDR_CWD_DIAGNOSTICS_V2", -1,
+               (long)payload_size, 0);
   elfldr_trace("ELFLDR_SPAWN_BEGIN", -1, (long)payload_size, 0);
   if(!argv || !argv[0] || elfldr_sanity_check(elf, payload_size)) {
     elfldr_trace("ELFLDR_ELF_VALIDATION_FAILED", -1,

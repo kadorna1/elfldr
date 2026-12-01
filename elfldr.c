@@ -731,10 +731,11 @@ elfldr_rfork_entry(void* argv) {
 
 
 /**
- * Execute an ELF inside a new process.
+ * Execute an ELF inside a new process, optionally setting its working directory.
  **/
 pid_t
-elfldr_spawn(int stdio, char* const argv[], const uint8_t* elf, size_t payload_size) {
+elfldr_spawn_cwd(const char* cwd, int stdio, char* const argv[],
+                 const uint8_t* elf, size_t payload_size) {
   intptr_t libkernel_entry;
   off_t need_reloc_offset;
   intptr_t eboot_entry;
@@ -744,57 +745,83 @@ elfldr_spawn(int stdio, char* const argv[], const uint8_t* elf, size_t payload_s
   pid_t pid;
   int kq;
 
+  elfldr_trace("ELFLDR_SPAWN_BEGIN", -1, (long)payload_size, 0);
+  if(!argv || !argv[0] || elfldr_sanity_check(elf, payload_size)) {
+    elfldr_trace("ELFLDR_ELF_VALIDATION_FAILED", -1,
+                 (long)payload_size, ENOEXEC);
+    errno = ENOEXEC;
+    LOG_PUTS("Invalid ELF payload or argv");
+    return -1;
+  }
+
+  if(elfldr_enable_debug_mode()) {
+    elfldr_trace("ELFLDR_DEBUG_MODE_FAILED", -1, -1, errno);
+    return -1;
+  }
+
   if((kq=kqueue()) < 0) {
+    elfldr_trace("ELFLDR_KQUEUE_FAILED", -1, -1, errno);
     LOG_PERROR("kqueue");
     return -1;
   }
 
   if(!(stack=malloc(PAGE_SIZE))) {
+    elfldr_trace("ELFLDR_STACK_ALLOC_FAILED", -1, -1, errno);
     LOG_PERROR("malloc");
     close(kq);
     return -1;
   }
 
   if((pid=rfork_thread(RFPROC | RFCFDG | RFMEM, stack+PAGE_SIZE-8,
-		       elfldr_rfork_entry, (void*)argv)) < 0) {
+                       elfldr_rfork_entry, (void*)argv)) < 0) {
+    elfldr_trace("ELFLDR_RFORK_FAILED", -1, -1, errno);
     LOG_PERROR("rfork_thread");
     free(stack);
     close(kq);
     return -1;
   }
+  elfldr_trace("ELFLDR_RFORK_OK", pid, pid, 0);
 
   EV_SET(&evt, pid, EVFILT_PROC, EV_ADD, NOTE_EXEC, 0, 0);
   if(kevent(kq, &evt, 1, &evt, 1, 0) < 0) {
+    elfldr_trace("ELFLDR_KEVENT_EXEC_FAILED", pid, -1, errno);
     LOG_PERROR("kevent");
     free(stack);
     close(kq);
+    pt_detach(pid, SIGKILL);
     return -1;
   }
 
   if(waitpid(pid, 0, 0) < 0) {
+    elfldr_trace("ELFLDR_EXEC_WAIT_FAILED", pid, -1, errno);
     LOG_PERROR("waitpid");
     free(stack);
     close(kq);
+    pt_detach(pid, SIGKILL);
     return -1;
   }
 
   free(stack);
   close(kq);
+  elfldr_trace("ELFLDR_CHILD_STOPPED_AT_EXEC", pid, 0, 0);
 
-  // The proc is now in the STOP state, with the instruction pointer pointing
-  // at the libkernel entry.
-
+  // The process is stopped at the libkernel entry after execve.
   if(!(libkernel_entry=kernel_dynlib_entry_addr(pid, 1))) {
-    LOG_PUTS("kernel_dynlib_entry_addr failed");
+    elfldr_trace("ELFLDR_LIBKERNEL_ENTRY_FAILED", pid, 0, errno);
+    LOG_PUTS("kernel_dynlib_entry_addr(libkernel) failed");
     pt_detach(pid, SIGKILL);
     return -1;
   }
+  elfldr_trace("ELFLDR_LIBKERNEL_ENTRY_OK", pid,
+               (long)libkernel_entry, 0);
 
   if(!(eboot_entry=kernel_dynlib_entry_addr(pid, 0))) {
-    LOG_PUTS("kernel_dynlib_entry_addr failed");
+    elfldr_trace("ELFLDR_EBOOT_ENTRY_FAILED", pid, 0, errno);
+    LOG_PUTS("kernel_dynlib_entry_addr(eboot) failed");
     pt_detach(pid, SIGKILL);
     return -1;
   }
+  elfldr_trace("ELFLDR_EBOOT_ENTRY_OK", pid, (long)eboot_entry, 0);
 
   if(kernel_get_fw_version() < 0x14000000) {
     need_reloc_offset = 15;
@@ -803,33 +830,65 @@ elfldr_spawn(int stdio, char* const argv[], const uint8_t* elf, size_t payload_s
     need_reloc_offset = 15;
     main_offset = 63;
   }
+  elfldr_trace("ELFLDR_BREAKPOINT_OFFSETS", pid,
+               ((long)need_reloc_offset << 16) | (long)main_offset,
+               (int)kernel_get_fw_version());
 
-  // Continue execution until just after libkernel makes the syscall
-  // sys_dynlib_process_needed_and_relocate.
+  // Let libkernel perform dependency processing and relocation itself.
   if(pt_breakat(pid, libkernel_entry + need_reloc_offset)) {
-    LOG_PERROR("pt_breakat");
+    elfldr_trace("ELFLDR_NEEDED_RELOCATE_BREAK_FAILED", pid,
+                 (long)(libkernel_entry + need_reloc_offset), errno);
+    LOG_PERROR("pt_breakat(libkernel)");
     pt_detach(pid, SIGKILL);
     return -1;
   }
+  elfldr_trace("ELFLDR_NEEDED_RELOCATE_BREAK_OK", pid,
+               (long)(libkernel_entry + need_reloc_offset), 0);
 
-  // Allow libc to allocate arbitrary amount of memory.
-  elfldr_set_heap_size(pid, -1);
+  // Allow libc to allocate arbitrary amounts of memory after relocation.
+  int heap_result = elfldr_set_heap_size(pid, -1);
+  elfldr_trace(heap_result ? "ELFLDR_HEAP_SETUP_FAILED"
+                           : "ELFLDR_HEAP_SETUP_OK",
+               pid, heap_result, errno);
 
-  // continue execution until just before main() is invoked.
+  // Continue until just before eboot invokes main().
   if(pt_breakat(pid, eboot_entry + main_offset)) {
-    LOG_PERROR("pt_breakat");
+    elfldr_trace("ELFLDR_MAIN_BREAK_FAILED", pid,
+                 (long)(eboot_entry + main_offset), errno);
+    LOG_PERROR("pt_breakat(eboot)");
     pt_detach(pid, SIGKILL);
     return -1;
   }
+  elfldr_trace("ELFLDR_MAIN_BREAK_OK", pid,
+               (long)(eboot_entry + main_offset), 0);
 
-  // Execute the ELF
+  if(elfldr_set_cwd(pid, cwd)) {
+    elfldr_trace("ELFLDR_CWD_SETUP_FAILED", pid, -1, errno);
+    pt_detach(pid, SIGKILL);
+    return -1;
+  }
+  elfldr_trace("ELFLDR_CWD_SETUP_OK", pid, 0, 0);
+
   elfldr_set_procname(pid, argv[0]);
+  elfldr_trace("ELFLDR_PAYLOAD_EXEC_BEGIN", pid, (long)payload_size, 0);
   if(elfldr_exec(pid, stdio, elf)) {
+    elfldr_trace("ELFLDR_PAYLOAD_EXEC_FAILED", pid, -1, errno);
     kill(pid, SIGKILL);
     return -1;
   }
 
+  elfldr_trace("ELFLDR_SPAWN_SUCCESS", pid, pid, 0);
   return pid;
+}
+
+
+/**
+ * Upstream-compatible spawn API without an explicit working directory.
+ **/
+pid_t
+elfldr_spawn(int stdio, char* const argv[], const uint8_t* elf,
+             size_t payload_size) {
+  return elfldr_spawn_cwd(NULL, stdio, argv, elf, payload_size);
 }
 
 

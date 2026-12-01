@@ -35,6 +35,7 @@ along with this program; see the file COPYING. If not, see
 #include <sys/wait.h>
 
 #include <ps5/kernel.h>
+#include <ps5/iommu.h>
 
 #include "elfldr.h"
 #include "log.h"
@@ -100,6 +101,61 @@ elfldr_trace(const char* stage, pid_t pid, long result, int error) {
 
 
 /**
+ * Compatibility accessors for the PS5 Payload SDK v0.43 headers.
+ *
+ * v0.43 exports the underlying copy primitives and address constants, but
+ * does not yet declare the target-id, security-flags, and utoken-flags
+ * convenience wrappers added by later SDK revisions.
+ */
+static int
+elfldr_elfldr_kernel_compat_get_targetid(uint8_t* target_id) {
+  return kernel_copyout(KERNEL_ADDRESS_TARGETID, target_id,
+                        sizeof(*target_id));
+}
+
+static int
+elfldr_elfldr_kernel_compat_set_targetid(uint8_t target_id) {
+  if(kernel_get_fw_version() < 0x7000000) {
+    return kernel_copyin(&target_id, KERNEL_ADDRESS_TARGETID,
+                         sizeof(target_id));
+  }
+  return kernel_iommu_copyin(&target_id, KERNEL_ADDRESS_TARGETID,
+                             sizeof(target_id));
+}
+
+static int
+elfldr_elfldr_kernel_compat_get_secflags(uint32_t* sec_flags) {
+  return kernel_copyout(KERNEL_ADDRESS_SECURITY_FLAGS, sec_flags,
+                        sizeof(*sec_flags));
+}
+
+static int
+elfldr_elfldr_kernel_compat_set_secflags(uint32_t sec_flags) {
+  if(kernel_get_fw_version() < 0x7000000) {
+    return kernel_copyin(&sec_flags, KERNEL_ADDRESS_SECURITY_FLAGS,
+                         sizeof(sec_flags));
+  }
+  return kernel_iommu_copyin(&sec_flags, KERNEL_ADDRESS_SECURITY_FLAGS,
+                             sizeof(sec_flags));
+}
+
+static int
+elfldr_elfldr_kernel_compat_get_utokflags(uint8_t* utok_flags) {
+  return kernel_copyout(KERNEL_ADDRESS_UTOKEN_FLAGS, utok_flags,
+                        sizeof(*utok_flags));
+}
+
+static int
+elfldr_elfldr_kernel_compat_set_utokflags(uint8_t utok_flags) {
+  if(kernel_get_fw_version() < 0x7000000) {
+    return kernel_copyin(&utok_flags, KERNEL_ADDRESS_UTOKEN_FLAGS,
+                         sizeof(utok_flags));
+  }
+  return kernel_iommu_copyin(&utok_flags, KERNEL_ADDRESS_UTOKEN_FLAGS,
+                             sizeof(utok_flags));
+}
+
+/**
  * Enable the kernel flags required for ptrace operations.
  **/
 int
@@ -109,15 +165,15 @@ elfldr_enable_debug_mode(void) {
   uint8_t utok_flags;
   uint8_t target_id;
 
-  if(kernel_get_targetid(&target_id)) {
+  if(elfldr_kernel_compat_get_targetid(&target_id)) {
     elfldr_trace("ELFLDR_DEBUG_GET_TARGETID_FAILED", -1, -1, errno);
     return -1;
   }
-  if(kernel_get_secflags(&sec_flags)) {
+  if(elfldr_kernel_compat_get_secflags(&sec_flags)) {
     elfldr_trace("ELFLDR_DEBUG_GET_SECFLAGS_FAILED", -1, -1, errno);
     return -1;
   }
-  if(kernel_get_utokflags(&utok_flags)) {
+  if(elfldr_kernel_compat_get_utokflags(&utok_flags)) {
     elfldr_trace("ELFLDR_DEBUG_GET_UTOKFLAGS_FAILED", -1, -1, errno);
     return -1;
   }
@@ -126,17 +182,17 @@ elfldr_enable_debug_mode(void) {
     return -1;
   }
 
-  if(target_id != 0x82 && kernel_set_targetid(0x82)) {
+  if(target_id != 0x82 && elfldr_kernel_compat_set_targetid(0x82)) {
     elfldr_trace("ELFLDR_DEBUG_SET_TARGETID_FAILED", -1, -1, errno);
     return -1;
   }
   if((utok_flags & 0x01) != 0x01 &&
-     kernel_set_utokflags(utok_flags | 0x01)) {
+     elfldr_kernel_compat_set_utokflags(utok_flags | 0x01)) {
     elfldr_trace("ELFLDR_DEBUG_SET_UTOKFLAGS_FAILED", -1, -1, errno);
     return -1;
   }
   if((sec_flags & 0x14) != 0x14 &&
-     kernel_set_secflags(sec_flags | 0x14)) {
+     elfldr_kernel_compat_set_secflags(sec_flags | 0x14)) {
     elfldr_trace("ELFLDR_DEBUG_SET_SECFLAGS_FAILED", -1, -1, errno);
     return -1;
   }

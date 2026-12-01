@@ -16,6 +16,8 @@ along with this program; see the file COPYING. If not, see
 
 #pragma once
 
+#include <stddef.h>
+#include <stdint.h>
 #include <unistd.h>
 
 

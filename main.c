@@ -26,56 +26,6 @@ INCASSET(bootstrap_elf, "bootstrap.elf");
 
 
 /**
- * Flip kernel flags to enable ptrace syscalls.
- **/
-static int
-enable_debug_mode(void) {
-  uint8_t qa_flags[16];
-  uint32_t sec_flags;
-  uint8_t utok_flags;
-  uint8_t target_id;
-
-  if(kernel_get_targetid(&target_id)) {
-    return -1;
-  }
-  if(kernel_get_secflags(&sec_flags)) {
-    return -1;
-  }
-  if(kernel_get_utokflags(&utok_flags)) {
-    return -1;
-  }
-  if(kernel_get_qaflags(qa_flags)) {
-    return -1;
-  }
-
-  if(target_id != 0x82) {
-    if(kernel_set_targetid(0x82)) {
-      return -1;
-    }
-  }
-  if((utok_flags & 0x01) != 0x01) {
-    if(kernel_set_utokflags(utok_flags | 0x01)) {
-      return -1;
-    }
-  }
-  if((sec_flags & 0x14) != 0x14) {
-    if(kernel_set_secflags(sec_flags | 0x14)) {
-      return -1;
-    }
-  }
-  if((qa_flags[1] & 0x03) != 0x03 || (qa_flags[2] & 0x01) != 0x01) {
-    qa_flags[1] |= 0x03;
-    qa_flags[2] |= 0x01;
-    if(kernel_set_qaflags(qa_flags)) {
-      return -1;
-    }
-  }
-
-  return 0;
-}
-
-
-/**
  * We are running inside a hijacked process,
  * attach to SceRedisServer and run bootstrap.elf.
  **/
@@ -97,7 +47,7 @@ main() {
   }
 
   // enable debugging with ptrace
-  if(enable_debug_mode()) {
+  if(elfldr_enable_debug_mode()) {
     LOG_PUTS("enable_debug_mode failed");
     return -1;
   }

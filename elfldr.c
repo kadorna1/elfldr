@@ -722,31 +722,48 @@ static int
 elfldr_set_cwd(pid_t pid, const char* cwd) {
   intptr_t buf;
   long result;
+  int child_errno;
+  int cleanup_result;
 
   if(!cwd || !cwd[0]) {
+    elfldr_trace("ELFLDR_CWD_SKIPPED", pid, 0, 0);
     return 0;
   }
 
-  if((buf=pt_mmap(pid, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
-                  MAP_ANONYMOUS | MAP_PRIVATE, -1, 0)) == -1) {
+  buf = pt_mmap(pid, 0, PAGE_SIZE, PROT_READ | PROT_WRITE,
+                MAP_ANONYMOUS | MAP_PRIVATE, -1, 0);
+  if(buf == -1) {
+    elfldr_trace("ELFLDR_CWD_MMAP_FAILED", pid, -1, errno);
     LOG_PT_PERROR(pid, "pt_mmap(cwd)");
     return -1;
   }
+  elfldr_trace("ELFLDR_CWD_MMAP_OK", pid, (long)buf, 0);
 
   if(pt_copyin(pid, cwd, buf, strlen(cwd)+1)) {
+    int copy_error = errno;
+    elfldr_trace("ELFLDR_CWD_COPYIN_FAILED", pid, -1, copy_error);
     LOG_PT_PERROR(pid, "pt_copyin(cwd)");
-    pt_munmap(pid, buf, PAGE_SIZE);
+    cleanup_result = pt_munmap(pid, buf, PAGE_SIZE);
+    elfldr_trace("ELFLDR_CWD_MUNMAP_AFTER_COPYIN", pid,
+                 cleanup_result, cleanup_result < 0 ? errno : 0);
     return -1;
   }
+  elfldr_trace("ELFLDR_CWD_COPYIN_OK", pid, (long)strlen(cwd)+1, 0);
 
   result = pt_syscall(pid, SYS_chdir, buf);
-  pt_munmap(pid, buf, PAGE_SIZE);
   if(result < 0) {
-    LOG_PT_PERROR(pid, "chdir");
-    return -1;
+    // Read errno from the tracee before any cleanup syscall can overwrite it.
+    child_errno = pt_errno(pid);
+    elfldr_trace("ELFLDR_CWD_CHDIR_FAILED", pid, result, child_errno);
+  } else {
+    elfldr_trace("ELFLDR_CWD_CHDIR_OK", pid, result, 0);
   }
 
-  return 0;
+  cleanup_result = pt_munmap(pid, buf, PAGE_SIZE);
+  elfldr_trace("ELFLDR_CWD_MUNMAP", pid, cleanup_result,
+               cleanup_result < 0 ? errno : 0);
+
+  return result < 0 ? -1 : 0;
 }
 
 

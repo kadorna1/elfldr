@@ -108,13 +108,13 @@ elfldr_trace(const char* stage, pid_t pid, long result, int error) {
  * convenience wrappers added by later SDK revisions.
  */
 static int
-elfldr_elfldr_kernel_compat_get_targetid(uint8_t* target_id) {
+elfldr_kernel_compat_get_targetid(uint8_t* target_id) {
   return kernel_copyout(KERNEL_ADDRESS_TARGETID, target_id,
                         sizeof(*target_id));
 }
 
 static int
-elfldr_elfldr_kernel_compat_set_targetid(uint8_t target_id) {
+elfldr_kernel_compat_set_targetid(uint8_t target_id) {
   if(kernel_get_fw_version() < 0x7000000) {
     return kernel_copyin(&target_id, KERNEL_ADDRESS_TARGETID,
                          sizeof(target_id));
@@ -124,13 +124,13 @@ elfldr_elfldr_kernel_compat_set_targetid(uint8_t target_id) {
 }
 
 static int
-elfldr_elfldr_kernel_compat_get_secflags(uint32_t* sec_flags) {
+elfldr_kernel_compat_get_secflags(uint32_t* sec_flags) {
   return kernel_copyout(KERNEL_ADDRESS_SECURITY_FLAGS, sec_flags,
                         sizeof(*sec_flags));
 }
 
 static int
-elfldr_elfldr_kernel_compat_set_secflags(uint32_t sec_flags) {
+elfldr_kernel_compat_set_secflags(uint32_t sec_flags) {
   if(kernel_get_fw_version() < 0x7000000) {
     return kernel_copyin(&sec_flags, KERNEL_ADDRESS_SECURITY_FLAGS,
                          sizeof(sec_flags));
@@ -140,13 +140,13 @@ elfldr_elfldr_kernel_compat_set_secflags(uint32_t sec_flags) {
 }
 
 static int
-elfldr_elfldr_kernel_compat_get_utokflags(uint8_t* utok_flags) {
+elfldr_kernel_compat_get_utokflags(uint8_t* utok_flags) {
   return kernel_copyout(KERNEL_ADDRESS_UTOKEN_FLAGS, utok_flags,
                         sizeof(*utok_flags));
 }
 
 static int
-elfldr_elfldr_kernel_compat_set_utokflags(uint8_t utok_flags) {
+elfldr_kernel_compat_set_utokflags(uint8_t utok_flags) {
   if(kernel_get_fw_version() < 0x7000000) {
     return kernel_copyin(&utok_flags, KERNEL_ADDRESS_UTOKEN_FLAGS,
                          sizeof(utok_flags));

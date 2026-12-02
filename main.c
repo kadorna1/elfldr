@@ -26,6 +26,60 @@ INCASSET(bootstrap_elf, "bootstrap.elf");
 
 
 /**
+ * SDK v0.45 exposes the kernel flag addresses and the generic copyin/copyout
+ * primitives, but no longer declares the convenience accessors used by
+ * newer elfldr revisions. Keep the same operations using the public SDK API.
+ **/
+static int32_t
+elfldr_get_targetid(uint8_t *target_id) {
+  if(!target_id || !KERNEL_ADDRESS_TARGETID) {
+    return -1;
+  }
+  return kernel_copyout(KERNEL_ADDRESS_TARGETID, target_id, sizeof(*target_id));
+}
+
+static int32_t
+elfldr_set_targetid(uint8_t target_id) {
+  if(!KERNEL_ADDRESS_TARGETID) {
+    return -1;
+  }
+  return kernel_copyin(&target_id, KERNEL_ADDRESS_TARGETID, sizeof(target_id));
+}
+
+static int32_t
+elfldr_get_utokflags(uint8_t *utok_flags) {
+  if(!utok_flags || !KERNEL_ADDRESS_UTOKEN_FLAGS) {
+    return -1;
+  }
+  return kernel_copyout(KERNEL_ADDRESS_UTOKEN_FLAGS, utok_flags, sizeof(*utok_flags));
+}
+
+static int32_t
+elfldr_set_utokflags(uint8_t utok_flags) {
+  if(!KERNEL_ADDRESS_UTOKEN_FLAGS) {
+    return -1;
+  }
+  return kernel_copyin(&utok_flags, KERNEL_ADDRESS_UTOKEN_FLAGS, sizeof(utok_flags));
+}
+
+static int32_t
+elfldr_get_secflags(uint32_t *sec_flags) {
+  if(!sec_flags || !KERNEL_ADDRESS_SECURITY_FLAGS) {
+    return -1;
+  }
+  return kernel_copyout(KERNEL_ADDRESS_SECURITY_FLAGS, sec_flags, sizeof(*sec_flags));
+}
+
+static int32_t
+elfldr_set_secflags(uint32_t sec_flags) {
+  if(!KERNEL_ADDRESS_SECURITY_FLAGS) {
+    return -1;
+  }
+  return kernel_copyin(&sec_flags, KERNEL_ADDRESS_SECURITY_FLAGS, sizeof(sec_flags));
+}
+
+
+/**
  * Flip kernel flags to enable ptrace syscalls.
  **/
 static int
@@ -35,13 +89,13 @@ enable_debug_mode(void) {
   uint8_t utok_flags;
   uint8_t target_id;
 
-  if(kernel_get_targetid(&target_id)) {
+  if(elfldr_get_targetid(&target_id)) {
     return -1;
   }
-  if(kernel_get_secflags(&sec_flags)) {
+  if(elfldr_get_secflags(&sec_flags)) {
     return -1;
   }
-  if(kernel_get_utokflags(&utok_flags)) {
+  if(elfldr_get_utokflags(&utok_flags)) {
     return -1;
   }
   if(kernel_get_qaflags(qa_flags)) {
@@ -49,17 +103,17 @@ enable_debug_mode(void) {
   }
 
   if(target_id != 0x82) {
-    if(kernel_set_targetid(0x82)) {
+    if(elfldr_set_targetid(0x82)) {
       return -1;
     }
   }
   if((utok_flags & 0x01) != 0x01) {
-    if(kernel_set_utokflags(utok_flags | 0x01)) {
+    if(elfldr_set_utokflags(utok_flags | 0x01)) {
       return -1;
     }
   }
   if((sec_flags & 0x14) != 0x14) {
-    if(kernel_set_secflags(sec_flags | 0x14)) {
+    if(elfldr_set_secflags(sec_flags | 0x14)) {
       return -1;
     }
   }
